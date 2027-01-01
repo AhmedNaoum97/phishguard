@@ -4,6 +4,7 @@ from app.features.extractor import (
     extract_features,
     normalize_url,
     to_model_input,
+    to_text,
 )
 import pytest
 
@@ -78,3 +79,13 @@ def test_all_features_present():
 def test_to_model_input_missing_feature():
     with pytest.raises(ValueError):
         to_model_input({"URLLength": 20})
+
+def test_www_and_trailing_slash_do_not_change_features():
+    a = extract_features("https://www.dnb.no/")
+    b = extract_features("dnb.no")
+    assert a == b
+
+
+def test_to_text_marks_the_domain():
+    assert to_text("https://www.Example.com/Login?id=1") == "^example.com$ /login?id=1"
+    assert to_text("http://example.com/") == "^example.com$ "

@@ -1,139 +1,68 @@
 # PhishGuard
 
-> Real-time phishing URL analysis with a trained ML classifier — and a documented investigation into why the first model failed on real-world traffic, how it was fixed, and what that says about URL-only phishing detection.
+A phishing URL detector with a React frontend, a FastAPI backend and a machine learning model, plus an honest record of how the model failed, why, and how it was fixed.
 
-PhishGuard analyzes URLs in real time, extracting 16 URL-based security signals and running
-them through a Random Forest classifier. The core value of this project is the
-**machine learning investigation**: v1 scored ~100% test accuracy and failed completely on
-real traffic. This repository documents why, how it was diagnosed, and how it was fixed.
+Paste a URL, and PhishGuard says whether it looks like phishing. It only reads the text of the URL and never visits the site.
 
----
+## Results
 
-## Project Status
+Measured on URLs from sites the model has never seen:
 
-**Backend and frontend complete. Model retrained and validated.** Runs locally — see
-[Getting started](#getting-started). See [Machine Learning Findings](#machine-learning-findings)
-and the full [investigation write-up](docs/model-investigation.md).
+| | Previous model | Current model |
+| --- | --- | --- |
+| False alarms | 54.2% | **5.1%** |
+| Phishing caught | **79.8%** | 68.3% |
+| Accuracy | 63.0% | **81.5%** |
+| False alarms on 30 well-known sites (300 URLs) | 74% | **21%** |
+| Model size | 19.6 MB | **1.7 MB** |
 
----
+The current model misses more phishing in exchange for far fewer false alarms. That is deliberate: a tool that flags half of all safe sites gets ignored.
 
-## Progress
+The first three rows use the same test URLs for both models, with the URL clean-up described below. The well-known sites row compares the original version with the current one.
 
-- [x] Project setup & FastAPI skeleton
-- [x] ML pipeline — data exploration, feature selection, model training & evaluation
-- [x] Feature extraction engine (16 URL-only features)
-- [x] Backend API & database (`/api/predict`, `/api/scans`, SQLite persistence)
-- [x] Root-cause investigation of real-world false positives (see ML Findings)
-- [x] Frontend — scan form and recent scans list (React + TypeScript + Vite)
-- [x] Model retrain on a dataset with realistic legitimate URLs (Sprint 2.5)
-- [x] Train/serve skew fix — URL normalization moved into the shared extractor, model retrained and compressed (290.8 MB → 19.6 MB)
-- [x] Test suite — pytest, 14 tests (extractor unit tests, regression test for the skew fix, API contract tests)
+## What went wrong, and the fix
 
-### Future work
+The project went through three models. Each of the first two looked good on paper and failed on real URLs.
 
-- Input validation on `/api/predict` (length cap, scheme allowlist)
-- CI pipeline (GitHub Actions) running the test suite on every push
-- Layer in domain reputation / age / threat-intel signals — URL shape alone has a signal ceiling
-- Public deployment
+1. **Version 1 scored 100%** and then flagged every real URL with a path. All safe URLs in its training data were homepages, so it had learned "a path means phishing".
+2. **Version 2 scored 89%** and still flagged 74% of URLs on well-known safe sites. The data showed why: 38.7% of phishing URLs started with `www`, but only 3.1% of safe ones did. The model had learned to distrust `www`.
+3. **Version 3**, the current one:
+   - removes `www`, `http(s)://` and the trailing slash, because they say nothing about safety
+   - gives both classes the same number of homepages
+   - reads the text of the URL (character n-grams and logistic regression) instead of measuring its shape
+   - is tested only on sites that are not in the training data
 
----
+**Lesson:** a high score only means something if the test data looks like the real world. Full write-up: [docs/model-investigation.md](docs/model-investigation.md).
 
-## Features
+## How it works
 
-- **Instant URL analysis** — phishing verdict and confidence via `/api/predict`
-- **Scan form UI** — React frontend with typed API responses, loading state, and error handling
-- **Trained ML model** — Random Forest trained on the `malicious_phish` dataset, validated out-of-distribution on PhiUSIIL
-- **Scan history** — persistent log of the 50 most recent scans via `/api/scans`
+```
+URL ──▶ Validate ──▶ Trusted site? ──yes──▶ Safe
+                          │
+                          no
+                          ▼
+                    Model scores the text ──▶ Phishing or Safe ──▶ Saved to history
+```
 
----
+- **Validation:** only `http` and `https` addresses with a real hostname are accepted.
+- **Trusted sites:** phishers imitate big brands, so the model distrusts names like `github.com`. A short list of exact domains corrects that. Subdomains such as `sites.google.com` are not trusted, because anyone can publish there.
+- **Threshold:** chosen on separate validation data to give about 5% false alarms.
 
 ## Tech stack
 
-| Layer    | Technology                       |
-| -------- | -------------------------------- |
-| Frontend | React + TypeScript (Vite)        |
-| Backend  | FastAPI (Python)                 |
-| ML       | scikit-learn 1.8 (Random Forest) |
-| Database | SQLite + SQLAlchemy              |
-
-Public deployment is not set up yet — see [Future work](#future-work). The deployment
-skillset is demonstrated in
-[SafeNet Companion](https://github.com/AhmedNaoum97/safenet-companion).
-
----
-
-## Architecture
-
-```
-[React Frontend] → [FastAPI Backend] → [Feature Extractor] → [ML Model]
-                         ↓
-                    [SQLite DB]
-```
-
-The same `extractor.py` module is imported by both the training notebook and the API, so
-training and serving compute features identically.
-
----
-
-## Machine Learning Findings
-
-### v1: a perfect score that failed in production
-
-v1 was trained on the [PhiUSIIL Phishing URL Dataset](https://www.kaggle.com/datasets/ndarvind/phiusiil-phishing-url-dataset)
-(2024, peer-reviewed, 235,795 URLs). Random Forest and XGBoost both scored ~100% accuracy.
-Leakage checks came back clean (highest feature–label correlation 0.86, 0.34% duplicates),
-and a deliberately simple Logistic Regression also scored 99.99% — pointing at the data,
-not the model.
-
-Once the live `/api/predict` endpoint was built, **every** real URL — including
-`github.com`, `google.com/search`, and `wikipedia.org` — was flagged as phishing.
-Root cause: the dataset's legitimate class was almost entirely bare homepages, while the
-phishing class had full paths. The model learned the shortcut "has a path = phishing" —
-a textbook **train/serve distribution mismatch**.
-
-### Sprint 2.5: retrain on realistic data
-
-The model was retrained on the
-[`malicious_phish`](https://www.kaggle.com/datasets/sid321axn/malicious-urls-dataset)
-dataset, where legitimate URLs include realistic paths and query strings, with features
-computed by the same extractor the API uses. Two bugs were caught along the way: a stale
-feature set from a prior extractor change, and an inverted label convention found only by
-testing the deployed endpoint, not the notebook's own metrics.
-
-### Train/serve skew fix
-
-A later code review found a remaining skew: the notebook stripped `http(s)://` before
-extraction, but the API did not — so 5 of 16 features differed between training and
-serving. Scheme normalization was moved **inside** `extract_features`, so both paths now
-receive identical input by construction, and a regression test asserts that
-`https://`, `http://`, and scheme-less URLs produce identical features. Domain features
-now use `hostname` instead of `netloc`, so ports and `user@` credentials no longer distort
-them. The model was retrained on the corrected features and compressed from 290.8 MB to
-19.6 MB, so it ships with the repository.
-
-### Results
-
-| Metric                                              | v1                 | Current   |
-| --------------------------------------------------- | ------------------ | --------- |
-| Held-out test accuracy                              | ~100% (misleading) | **89%**   |
-| PhiUSIIL phishing URLs caught (out-of-distribution) | —                  | **88.7%** |
-| Legitimate sanity set (5 real URLs)                 | 0/5                | **5/5**   |
-| Model file size                                     | —                  | 19.6 MB   |
-
-This remains a **single-signal, URL-only detector** — no domain reputation, age, or
-threat-intel layer — and should not be treated as production-ready security software.
-Full write-up: [`docs/model-investigation.md`](docs/model-investigation.md).
-
----
+| Layer | Technology |
+| --- | --- |
+| Frontend | React, TypeScript, Vite |
+| Backend | Python, FastAPI, Pydantic |
+| Machine learning | scikit-learn (TF-IDF, logistic regression) |
+| Database | SQLite, SQLAlchemy |
+| Tests | pytest, 40 tests |
 
 ## Getting started
 
-### Prerequisites
+**Requirements:** Python 3.11 and Node.js 22.12+
 
-- Python 3.11 (the model was serialized with scikit-learn 1.8.0 on Python 3.11)
-- Node.js 20+
-
-### Backend
+**Backend**
 
 ```bash
 cd backend
@@ -146,7 +75,7 @@ python init_db.py
 python -m uvicorn app.main:app --reload
 ```
 
-### Frontend
+**Frontend**, in a second terminal
 
 ```bash
 cd frontend
@@ -154,44 +83,30 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 — the backend must be running on port 8000.
+Open http://localhost:5173.
 
-### Run the tests
-
-```bash
-cd backend
-python -m pytest
-```
-
----
-
-## Demo (local)
-
-With the backend running:
+**Checks**, from `backend`
 
 ```bash
-# macOS/Linux
-curl -X POST http://localhost:8000/api/predict \
-  -H "Content-Type: application/json" \
-  -d '{"url": "https://github.com/AhmedNaoum97"}'
-
-# Windows PowerShell
-Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/predict -ContentType "application/json" -Body '{"url": "https://github.com/AhmedNaoum97"}' | ConvertTo-Json
+python -m pytest            # all tests
+python benchmark_fp.py      # false alarms on well-known sites, model only
 ```
 
-```json
-{
-  "url": "https://github.com/AhmedNaoum97",
-  "is_phishing": false,
-  "confidence": 0.9400109328974132,
-  "scanned_at": "2026-10-27T16:39:26.571906"
-}
-```
+To retrain, put `malicious_phish.csv` ([Kaggle](https://www.kaggle.com/datasets/sid321axn/malicious-urls-dataset)) and `PhiUSIIL_Phishing_URL_Dataset.csv` ([UCI](https://archive.ics.uci.edu/dataset/967/phiusiil+phishing+url+dataset)) in `data/` and run `python retrain.py`.
 
-This is the exact URL that v1 incorrectly flagged as phishing.
+## Known limitations
 
----
+- **It misses about 1 in 3 phishing URLs.** Text alone is not enough. Real products also check domain age, reputation and page content.
+- **Good lookalikes can pass.** The made-up domain `dnb-no.com` is rated safe.
+- **A trusted site can still host a bad page.** The list speeds up the common case and is not a guarantee.
+- **Test results assume equally many safe and phishing URLs.** In real traffic most URLs are safe, so a larger share of the alarms would be false.
+
+This is a portfolio project, not a security product.
+
+## AI assistance
+
+I built this project with help from AI. The version 3 model, its training script and the benchmark were developed with Claude. I ran the training and tests on my own machine.
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
