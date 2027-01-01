@@ -1,4 +1,4 @@
-﻿import json
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -12,6 +12,7 @@ FEATURE_ORDER = [
 ]
 
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_WWW = re.compile(r"^www\.", re.IGNORECASE)
 
 _tld_probs = None
 _char_probs = None
@@ -28,8 +29,17 @@ def _load_probs():
 
 
 def normalize_url(url: str) -> str:
-    """Strip any scheme and prefix http:// so training and serving see identical input."""
-    return "http://" + _SCHEME.sub("", url.strip())
+    """Remove parts that say nothing about safety: scheme, leading www. and trailing slash."""
+    bare = _SCHEME.sub("", url.strip())
+    bare = _WWW.sub("", bare).rstrip("/")
+    return "http://" + bare
+
+
+def to_text(url: str) -> str:
+    """Return the URL as text for the model, with the domain marked as ^domain$."""
+    bare = normalize_url(url).removeprefix("http://").lower()
+    end = re.search(r"[/?#]|$", bare).start()
+    return f"^{bare[:end]}$ {bare[end:]}"
 
 
 def char_continuation_rate(url: str) -> float:

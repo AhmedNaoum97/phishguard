@@ -43,6 +43,14 @@ function App() {
         body: JSON.stringify({ url: url }),
       });
 
+      if (response.status === 422) {
+        setError("Enter a valid web address, such as https://example.com");
+        return;
+      }
+      if (!response.ok) {
+        throw new Error("Scan failed");
+      }
+
       const data: ScanResult = await response.json();
       setResult(data);
       await loadScans();

@@ -192,3 +192,39 @@ correctly classified as legitimate end-to-end.
 check domain age, reputation, or threat intelligence, and should not be treated as a
 production-ready security tool. A meaningful next step would be layering in a
 reputation/age signal to catch cases the URL shape alone can't resolve.
+
+
+---
+
+## 9. Version 3: the 89% was inflated too (January 2027)
+
+Section 8 called the retrained model fixed. It was not. A benchmark of 30 well-known safe
+sites with different kinds of URLs (300 in total) showed that it flagged **74%** of them.
+
+**Cause.** Comparing the two classes in `malicious_phish` showed two more shortcuts:
+
+| | Safe | Phishing |
+| --- | --- | --- |
+| Starts with `www` | 3.1% | 38.7% |
+| Homepage | 11.1% | 25.0% |
+
+**Steps and results.**
+
+| Step | Benchmark false alarms |
+| --- | --- |
+| Version 2 | 74% |
+| Remove `www` and the trailing slash before extraction | 63% |
+| Retrain the same Random Forest with balanced homepages | 71% |
+| Read the URL text instead of its shape (version 3) | **21%** |
+
+The third step did not solve the problem, but it was informative. Without the shortcuts, and
+tested only on unseen hostnames, the shape features reached 72% accuracy instead of 89%.
+URL length and character counts carry too little signal on their own.
+
+**Trade-off.** Version 3 catches 68.3% of phishing on unseen sites with 5.1% false alarms.
+Version 2 caught 79.8% but with 54.2% false alarms on the same test.
+
+**Caveats.** PhiUSIIL is now part of the training data, so it is no longer an independent
+test. The 30 benchmark sites were kept out of training, and the benchmark does not use the
+trusted sites list. Version 2 may have seen some of the test URLs during its training, which
+would flatter its numbers, not version 3's.
